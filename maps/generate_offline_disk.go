@@ -14,8 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
-	"strings"
 
 	"github.com/paulmach/osm"
 	"github.com/paulmach/osm/osmpbf"
@@ -170,8 +168,8 @@ func offlineGroupsForWay(way TmpWay, overlap float64) []offlineGroupKey {
 	maxLat := way.Box.MaxPos.Lat() + math.Abs(overlap)
 	minLon := way.Box.MinPos.Lon() - math.Abs(overlap)
 	maxLon := way.Box.MaxPos.Lon() + math.Abs(overlap)
-	firstLat, lastLat := offlineGroupRange(minLat, maxLat, -90, 89)
-	firstLon, lastLon := offlineGroupRange(minLon, maxLon, -180, 179)
+	firstLat, lastLat := offlineGroupRange(minLat, maxLat, -90, 44)
+	firstLon, lastLon := offlineGroupRange(minLon, maxLon, -180, 89)
 
 	keys := make([]offlineGroupKey, 0, 4)
 	for lat := firstLat; lat <= lastLat; lat++ {
@@ -439,14 +437,3 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 	return nil
 }
 
-// parseOfflineGroupName is retained for diagnostics and validates spool naming.
-func parseOfflineGroupName(name string) (offlineGroupKey, bool) {
-	name = strings.TrimSuffix(name, filepath.Ext(name))
-	parts := strings.Split(name, "_")
-	if len(parts) != 2 {
-		return offlineGroupKey{}, false
-	}
-	lat, errLat := strconv.Atoi(parts[0])
-	lon, errLon := strconv.Atoi(parts[1])
-	return offlineGroupKey{lat: lat, lon: lon}, errLat == nil && errLon == nil
-}
