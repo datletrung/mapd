@@ -50,7 +50,7 @@ func TestResolveOfflineWaySegmentsSplitsAtMissingNodes(t *testing.T) {
 			t.Fatalf("segment %d node count = %d; want %d", i, len(segment.Nodes), len(wantIDs[i]))
 		}
 		for j, node := range segment.Nodes {
-			if node.ID != wantIDs[i][j] {
+			if int64(node.ID) != wantIDs[i][j] {
 				t.Errorf("segment %d node %d ID = %d; want %d", i, j, node.ID, wantIDs[i][j])
 			}
 			if node.Latitude == 0 && node.Longitude == 0 {
