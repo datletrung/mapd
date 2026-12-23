@@ -1,0 +1,452 @@
+package maps
+
+import (
+	"bufio"
+	"bytes"
+	"container/list"
+	"context"
+	"encoding/binary"
+	"encoding/gob"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/paulmach/osm"
+	"github.com/paulmach/osm/osmpbf"
+	m "pfeifer.dev/mapd/math"
+	ms "pfeifer.dev/mapd/settings"
+)
+
+const (
+	offlineGroupDegrees = float64(ms.GroupAreaBoxDegrees)
+	offlineTilesPerGroup = int(ms.GroupAreaBoxDegrees / ms.AreaBoxDegrees)
+	maxOpenSpoolFiles = 48
+	maxSpoolRecordSize = 512 << 20
+)
+
+type offlineGroupKey struct {
+	lat int
+	lon int
+}
+
+type offlineSpoolRecord struct {
+	Way  *TmpWay
+	Node *TmpNodeFeature
+}
+
+type offlineSpoolHandle struct {
+	key    offlineGroupKey
+	file   *os.File
+	writer *bufio.Writer
+	lru    *list.Element
+}
+
+// offlineRegionSpool keeps the PBF scan bounded in memory. Records are written
+// independently so files can be evicted and reopened without maintaining gob
+// encoder state across file handles.
+type offlineRegionSpool struct {
+	dir    string
+	max    int
+	open   map[offlineGroupKey]*offlineSpoolHandle
+	lru    list.List
+}
+
+func newOfflineRegionSpool(dir string, maxOpen int) *offlineRegionSpool {
+	return &offlineRegionSpool{
+		dir:  dir,
+		max:  maxOpen,
+		open: make(map[offlineGroupKey]*offlineSpoolHandle),
+	}
+}
+
+func (s *offlineRegionSpool) path(key offlineGroupKey) string {
+	return filepath.Join(s.dir, fmt.Sprintf("%d_%d.gob", key.lat, key.lon))
+}
+
+func (s *offlineRegionSpool) get(key offlineGroupKey) (*offlineSpoolHandle, error) {
+	if handle, ok := s.open[key]; ok {
+		s.lru.MoveToFront(handle.lru)
+		return handle, nil
+	}
+
+	if len(s.open) >= s.max {
+		oldest := s.lru.Back()
+		if oldest != nil {
+			if err := s.closeHandle(oldest.Value.(*offlineSpoolHandle)); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	file, err := os.OpenFile(s.path(key), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open spool for group %d/%d: %w", key.lat, key.lon, err)
+	}
+	handle := &offlineSpoolHandle{
+		key:    key,
+		file:   file,
+		writer: bufio.NewWriterSize(file, 256*1024),
+	}
+	handle.lru = s.lru.PushFront(handle)
+	s.open[key] = handle
+	return handle, nil
+}
+
+func (s *offlineRegionSpool) closeHandle(handle *offlineSpoolHandle) error {
+	if handle == nil {
+		return nil
+	}
+	var firstErr error
+	if err := handle.writer.Flush(); err != nil {
+		firstErr = err
+	}
+	if err := handle.file.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	delete(s.open, handle.key)
+	if handle.lru != nil {
+		s.lru.Remove(handle.lru)
+	}
+	return firstErr
+}
+
+func (s *offlineRegionSpool) append(key offlineGroupKey, record offlineSpoolRecord) error {
+	var encoded bytes.Buffer
+	if err := gob.NewEncoder(&encoded).Encode(record); err != nil {
+		return fmt.Errorf("encode spool record: %w", err)
+	}
+	if encoded.Len() > maxSpoolRecordSize {
+		return fmt.Errorf("spool record too large: %d bytes", encoded.Len())
+	}
+
+	handle, err := s.get(key)
+	if err != nil {
+		return err
+	}
+	var header [4]byte
+	binary.LittleEndian.PutUint32(header[:], uint32(encoded.Len()))
+	if _, err := handle.writer.Write(header[:]); err != nil {
+		return err
+	}
+	if _, err := handle.writer.Write(encoded.Bytes()); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *offlineRegionSpool) close() error {
+	var firstErr error
+	for _, handle := range s.open {
+		if err := s.closeHandle(handle); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func offlineGroupBox(key offlineGroupKey) m.Box {
+	return m.Box{
+		MinPos: m.NewPosition(float64(key.lat), float64(key.lon)),
+		MaxPos: m.NewPosition(float64(key.lat)+offlineGroupDegrees, float64(key.lon)+offlineGroupDegrees),
+	}
+}
+
+func offlineGroupRange(minimum, maximum, origin float64, maxIndex int) (int, int) {
+	first := int(math.Floor(minimum / offlineGroupDegrees))
+	last := int(math.Floor(maximum / offlineGroupDegrees))
+	first = max(first, int(origin/offlineGroupDegrees))
+	last = min(last, maxIndex)
+	return first, last
+}
+
+func offlineGroupsForWay(way TmpWay, overlap float64) []offlineGroupKey {
+	minLat := way.Box.MinPos.Lat() - math.Abs(overlap)
+	maxLat := way.Box.MaxPos.Lat() + math.Abs(overlap)
+	minLon := way.Box.MinPos.Lon() - math.Abs(overlap)
+	maxLon := way.Box.MaxPos.Lon() + math.Abs(overlap)
+	firstLat, lastLat := offlineGroupRange(minLat, maxLat, -90, 89)
+	firstLon, lastLon := offlineGroupRange(minLon, maxLon, -180, 179)
+
+	keys := make([]offlineGroupKey, 0, 4)
+	for lat := firstLat; lat <= lastLat; lat++ {
+		for lon := firstLon; lon <= lastLon; lon++ {
+			key := offlineGroupKey{lat: lat * int(offlineGroupDegrees), lon: lon * int(offlineGroupDegrees)}
+			if way.Box.Overlapping(offlineGroupBox(key).Overlap(overlap)) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys
+}
+
+func offlineGroupsForNode(node TmpNodeFeature, overlap float64) []offlineGroupKey {
+	position := m.NewPosition(node.Latitude, node.Longitude)
+	if math.IsNaN(node.Latitude) || math.IsNaN(node.Longitude) ||
+		node.Latitude < -90 || node.Latitude > 90 ||
+		node.Longitude < -180 || node.Longitude > 180 {
+		return nil
+	}
+	firstLat, lastLat := offlineGroupRange(node.Latitude-math.Abs(overlap), node.Latitude+math.Abs(overlap), -90, 89)
+	firstLon, lastLon := offlineGroupRange(node.Longitude-math.Abs(overlap), node.Longitude+math.Abs(overlap), -180, 179)
+
+	keys := make([]offlineGroupKey, 0, 2)
+	for lat := firstLat; lat <= lastLat; lat++ {
+		for lon := firstLon; lon <= lastLon; lon++ {
+			key := offlineGroupKey{lat: lat * int(offlineGroupDegrees), lon: lon * int(offlineGroupDegrees)}
+			if offlineGroupBox(key).Overlap(overlap).PosInside(position) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys
+}
+
+func readOfflineGroup(path string) ([]TmpWay, []TmpNodeFeature, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	ways := make([]TmpWay, 0, 4096)
+	nodes := make([]TmpNodeFeature, 0, 256)
+	var header [4]byte
+
+	for {
+		_, err := io.ReadFull(reader, header[:])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("read spool record header: %w", err)
+		}
+		size := binary.LittleEndian.Uint32(header[:])
+		if size == 0 || size > maxSpoolRecordSize {
+			return nil, nil, fmt.Errorf("invalid spool record size %d in %s", size, path)
+		}
+		data := make([]byte, int(size))
+		if _, err := io.ReadFull(reader, data); err != nil {
+			return nil, nil, fmt.Errorf("read spool record: %w", err)
+		}
+		var record offlineSpoolRecord
+		if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&record); err != nil {
+			return nil, nil, fmt.Errorf("decode spool record: %w", err)
+		}
+		switch {
+		case record.Way != nil:
+			ways = append(ways, *record.Way)
+		case record.Node != nil:
+			nodes = append(nodes, *record.Node)
+		default:
+			return nil, nil, fmt.Errorf("empty spool record in %s", path)
+		}
+	}
+	return ways, nodes, nil
+}
+
+func offlineTileBox(key offlineGroupKey, tileLat, tileLon int) m.Box {
+	minLat := float64(key.lat) + float64(tileLat)*ms.AreaBoxDegrees
+	minLon := float64(key.lon) + float64(tileLon)*ms.AreaBoxDegrees
+	return m.Box{
+		MinPos: m.NewPosition(minLat, minLon),
+		MaxPos: m.NewPosition(minLat+ms.AreaBoxDegrees, minLon+ms.AreaBoxDegrees),
+	}
+}
+
+func offlineGroupKeysForBox(box m.Box) []offlineGroupKey {
+	firstLat := int(math.Floor(box.MinPos.Lat() / offlineGroupDegrees))
+	lastLat := int(math.Floor(box.MaxPos.Lat() / offlineGroupDegrees))
+	firstLon := int(math.Floor(box.MinPos.Lon() / offlineGroupDegrees))
+	lastLon := int(math.Floor(box.MaxPos.Lon() / offlineGroupDegrees))
+	firstLat, lastLat = max(firstLat, -45), min(lastLat, 44)
+	firstLon, lastLon = max(firstLon, -90), min(lastLon, 89)
+
+	keys := make([]offlineGroupKey, 0, (lastLat-firstLat+1)*(lastLon-firstLon+1))
+	for lat := firstLat; lat <= lastLat; lat++ {
+		for lon := firstLon; lon <= lastLon; lon++ {
+			keys = append(keys, offlineGroupKey{lat: lat * int(offlineGroupDegrees), lon: lon * int(offlineGroupDegrees)})
+		}
+	}
+	return keys
+}
+
+func writeOfflineGroup(s OfflineSettings, key offlineGroupKey, ways []TmpWay, nodes []TmpNodeFeature) {
+	groupAreas := make([]Area, 0, offlineTilesPerGroup*offlineTilesPerGroup)
+	overlapBox := s.Box.Overlap(s.Overlap)
+
+	for i := 0; i < offlineTilesPerGroup; i++ {
+		for j := 0; j < offlineTilesPerGroup; j++ {
+			area := Area{Box: offlineTileBox(key, i, j)}
+			if !overlapBox.Contains(area.Box) {
+				continue
+			}
+			if !overlapBox.Overlapping(area.Box) && !s.GenerateEmptyFiles {
+				continue
+			}
+			for _, way := range ways {
+				if way.Box.Overlapping(area.Box.Overlap(s.Overlap)) {
+					area.Ways = append(area.Ways, way)
+				}
+			}
+			for _, node := range nodes {
+				position := m.NewPosition(node.Latitude, node.Longitude)
+				if area.Box.Overlap(s.Overlap).PosInside(position) {
+					area.Nodes = append(area.Nodes, node)
+				}
+			}
+			groupAreas = append(groupAreas, area)
+		}
+	}
+
+	for _, area := range groupAreas {
+		writeArea(s, area)
+	}
+}
+
+// GenerateOfflineDisk performs one PBF scan, spools features to disk by 2-degree
+// archive group, then loads and serializes one group at a time. Peak RAM is
+// therefore bounded by the largest 2-degree region rather than all of Canada.
+func GenerateOfflineDisk(s OfflineSettings) error {
+	if s.InputFile == "" || s.OutputDirectory == "" {
+		return fmt.Errorf("input file and output directory are required")
+	}
+	if ms.AreaBoxDegrees <= 0 || ms.GroupAreaBoxDegrees <= 0 ||
+		int(ms.GroupAreaBoxDegrees/ms.AreaBoxDegrees) == 0 {
+		return fmt.Errorf("invalid offline tile/group dimensions")
+	}
+	if err := os.MkdirAll(s.OutputDirectory, 0o775); err != nil {
+		return fmt.Errorf("create offline output directory: %w", err)
+	}
+
+	spoolDir, err := os.MkdirTemp("", "mapd-offline-spool-*")
+	if err != nil {
+		return fmt.Errorf("create temporary spool directory: %w", err)
+	}
+	defer os.RemoveAll(spoolDir)
+
+	spool := newOfflineRegionSpool(spoolDir, maxOpenSpoolFiles)
+	spoolClosed := false
+	defer func() {
+		if !spoolClosed {
+			if err := spool.close(); err != nil {
+				slog.Warn("failed to close offline spool", "error", err)
+			}
+		}
+	}()
+
+	file, err := os.Open(s.InputFile)
+	if err != nil {
+		return fmt.Errorf("open PBF %s: %w", s.InputFile, err)
+	}
+	scanner := osmpbf.New(context.Background(), file, runtime.GOMAXPROCS(-1))
+	scanner.SkipRelations = true
+
+	slog.Info("Scanning PBF and spooling by archive group", "input", s.InputFile)
+	var scannedWays, scannedNodes uint64
+	for scanner.Scan() {
+		switch object := scanner.Object().(type) {
+		case *osm.Way:
+			if len(object.Nodes) < 2 {
+				continue
+			}
+			way := offlineWay(object)
+			for _, key := range offlineGroupsForWay(way, s.Overlap) {
+				if err := spool.append(key, offlineSpoolRecord{Way: &way}); err != nil {
+					_ = scanner.Close()
+					_ = file.Close()
+					return fmt.Errorf("spool way %d: %w", way.ID, err)
+				}
+			}
+			scannedWays++
+		case *osm.Node:
+			node, ok := offlineNode(object)
+			if !ok {
+				continue
+			}
+			for _, key := range offlineGroupsForNode(node, s.Overlap) {
+				if err := spool.append(key, offlineSpoolRecord{Node: &node}); err != nil {
+					_ = scanner.Close()
+					_ = file.Close()
+					return fmt.Errorf("spool node %d: %w", node.ID, err)
+				}
+			}
+			scannedNodes++
+		}
+		if (scannedWays+scannedNodes)%1_000_000 == 0 && scannedWays+scannedNodes != 0 {
+			slog.Info("PBF scan progress", "ways", scannedWays, "tagged_nodes", scannedNodes)
+		}
+	}
+	scanErr := scanner.Err()
+	closeScanErr := scanner.Close()
+	closeFileErr := file.Close()
+	if scanErr != nil {
+		return fmt.Errorf("scan PBF: %w", scanErr)
+	}
+	if closeScanErr != nil {
+		return fmt.Errorf("close PBF scanner: %w", closeScanErr)
+	}
+	if closeFileErr != nil {
+		return fmt.Errorf("close PBF file: %w", closeFileErr)
+	}
+	if err := spool.close(); err != nil {
+		return fmt.Errorf("flush temporary spool: %w", err)
+	}
+	spoolClosed = true
+
+	slog.Info("PBF scan complete", "ways", scannedWays, "tagged_nodes", scannedNodes)
+	overlapBox := s.Box.Overlap(s.Overlap)
+	groupKeys := offlineGroupKeysForBox(overlapBox)
+	slog.Info("Writing offline archive groups", "groups", len(groupKeys))
+
+	for index, key := range groupKeys {
+		path := spool.path(key)
+		ways, nodes := []TmpWay(nil), []TmpNodeFeature(nil)
+		if _, err := os.Stat(path); err == nil {
+			ways, nodes, err = readOfflineGroup(path)
+			if err != nil {
+				return fmt.Errorf("load archive group %d/%d: %w", key.lat, key.lon, err)
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("stat archive group %d/%d: %w", key.lat, key.lon, err)
+		}
+		writeOfflineGroup(s, key, ways, nodes)
+		if (index+1)%25 == 0 || index+1 == len(groupKeys) {
+			slog.Info("Offline generation progress", "groups_written", index+1, "groups_total", len(groupKeys), "ways_in_group", len(ways), "nodes_in_group", len(nodes))
+		}
+	}
+
+	output, err := os.Open(s.OutputDirectory)
+	if err != nil {
+		return fmt.Errorf("open output directory for sync: %w", err)
+	}
+	syncErr := output.Sync()
+	closeErr := output.Close()
+	if syncErr != nil {
+		return fmt.Errorf("sync output directory: %w", syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close output directory: %w", closeErr)
+	}
+
+	slog.Info("Done generating disk-backed offline map")
+	return nil
+}
+
+// parseOfflineGroupName is retained for diagnostics and validates spool naming.
+func parseOfflineGroupName(name string) (offlineGroupKey, bool) {
+	name = strings.TrimSuffix(name, filepath.Ext(name))
+	parts := strings.Split(name, "_")
+	if len(parts) != 2 {
+		return offlineGroupKey{}, false
+	}
+	lat, errLat := strconv.Atoi(parts[0])
+	lon, errLon := strconv.Atoi(parts[1])
+	return offlineGroupKey{lat: lat, lon: lon}, errLat == nil && errLon == nil
+}
