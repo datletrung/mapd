@@ -311,7 +311,7 @@ func (index *offlineMappedNodeIndex) count() int {
 }
 
 func (index *offlineMappedNodeIndex) lookup(id int64) (offlineNodeCoordinate, bool) {
-	low, high := 0, index.count
+	low, high := 0, index.countValue
 	for low < high {
 		middle := low + (high-low)/2
 		offset := middle * offlineNodeCoordinateRecordSize
