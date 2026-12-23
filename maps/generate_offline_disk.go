@@ -329,7 +329,6 @@ func offlineGroupKeysForBox(box m.Box) []offlineGroupKey {
 }
 
 func writeOfflineGroup(s OfflineSettings, key offlineGroupKey, ways []TmpWay, nodes []TmpNodeFeature) {
-	groupAreas := make([]Area, 0, offlineTilesPerGroup*offlineTilesPerGroup)
 	overlapBox := s.Box.Overlap(s.Overlap)
 
 	for i := 0; i < offlineTilesPerGroup; i++ {
@@ -352,12 +351,8 @@ func writeOfflineGroup(s OfflineSettings, key offlineGroupKey, ways []TmpWay, no
 					area.Nodes = append(area.Nodes, node)
 				}
 			}
-			groupAreas = append(groupAreas, area)
+			writeArea(s, area)
 		}
-	}
-
-	for _, area := range groupAreas {
-		writeArea(s, area)
 	}
 }
 
@@ -396,7 +391,11 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 	if err != nil {
 		return fmt.Errorf("open PBF %s: %w", s.InputFile, err)
 	}
-	scanner := osmpbf.New(context.Background(), file, runtime.GOMAXPROCS(-1))
+	workers := min(runtime.GOMAXPROCS(-1), 4)
+	if workers < 1 {
+		workers = 1
+	}
+	scanner := osmpbf.New(context.Background(), file, workers)
 	scanner.SkipRelations = true
 
 	slog.Info("Scanning PBF and spooling by archive group", "input", s.InputFile)
