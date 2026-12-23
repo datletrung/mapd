@@ -63,7 +63,7 @@ func TestResolveOfflineWaySegmentsSplitsAtMissingNodes(t *testing.T) {
 func TestResolveOfflineWaySegmentsDiscardsSingleNodeFragments(t *testing.T) {
 	way := &osm.Way{
 		ID: osm.WayID(99),
-		Nodes: []osm.Node{
+		Nodes: []osm.WayNode{
 			{ID: osm.NodeID(1)},
 			{ID: osm.NodeID(2)},
 			{ID: osm.NodeID(3)},
