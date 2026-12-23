@@ -384,7 +384,7 @@ func writeOfflineGroup(s OfflineSettings, key offlineGroupKey, ways []TmpWay, no
 // source way ID and tags; their geometry-aligned node IDs are serialized separately.
 func resolveOfflineWaySegments(way *osm.Way, lookup func(int64) (offlineNodeCoordinate, bool)) ([]TmpWay, int, int, error) {
 	segments := make([]TmpWay, 0, 1)
-	segmentNodes := make([]osm.Node, 0, len(way.Nodes))
+	segmentNodes := make([]osm.WayNode, 0, len(way.Nodes))
 	missingNodes := 0
 	discardedFragments := 0
 
@@ -398,7 +398,7 @@ func resolveOfflineWaySegments(way *osm.Way, lookup func(int64) (offlineNodeCoor
 		}
 
 		segmentWay := *way
-		segmentWay.Nodes = append([]osm.Node(nil), segmentNodes...)
+		segmentWay.Nodes = append([]osm.WayNode(nil), segmentNodes...)
 		resolved := offlineWayWithBounds(&segmentWay)
 		if !validOfflineWayGeometry(resolved) {
 			return fmt.Errorf("way %d produced invalid geometry segment", way.ID)
