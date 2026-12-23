@@ -1,20 +1,17 @@
 package maps
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
 	"os"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 
 	"capnproto.org/go/capnp/v3"
 	"github.com/paulmach/osm"
-	"github.com/paulmach/osm/osmpbf"
 	"github.com/pkg/errors"
 	"pfeifer.dev/mapd/cereal/offline"
 	m "pfeifer.dev/mapd/math"
