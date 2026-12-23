@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -276,7 +277,7 @@ func buildOfflineNodeIndex(inputFile, workDir string, spool *offlineRegionSpool,
 type offlineMappedNodeIndex struct {
 	file  *os.File
 	data  mmap.MMap
-	count int
+	countValue int
 }
 
 func openOfflineNodeIndex(path string) (*offlineMappedNodeIndex, error) {
@@ -302,11 +303,11 @@ func openOfflineNodeIndex(path string) (*offlineMappedNodeIndex, error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("memory-map node index: %w", err)
 	}
-	return &offlineMappedNodeIndex{file: file, data: data, count: len(data) / offlineNodeCoordinateRecordSize}, nil
+	return &offlineMappedNodeIndex{file: file, data: data, countValue: len(data) / offlineNodeCoordinateRecordSize}, nil
 }
 
 func (index *offlineMappedNodeIndex) count() int {
-	return index.count
+	return index.countValue
 }
 
 func (index *offlineMappedNodeIndex) lookup(id int64) (offlineNodeCoordinate, bool) {
@@ -321,7 +322,7 @@ func (index *offlineMappedNodeIndex) lookup(id int64) (offlineNodeCoordinate, bo
 			high = middle
 		}
 	}
-	if low >= index.count {
+	if low >= index.countValue {
 		return offlineNodeCoordinate{}, false
 	}
 	offset := low * offlineNodeCoordinateRecordSize
