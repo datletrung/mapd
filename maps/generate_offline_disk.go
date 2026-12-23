@@ -250,7 +250,8 @@ func offlineGroupsForNode(node TmpNodeFeature, overlap float64) []offlineGroupKe
 		for lon := firstLon; lon <= lastLon; lon++ {
 			key := offlineGroupKey{lat: lat * int(offlineGroupDegrees), lon: lon * int(offlineGroupDegrees)}
 			groupBox := offlineGroupBox(key)
-			if groupBox.Overlap(overlap).PosInside(position) {
+			groupOverlapBox := groupBox.Overlap(overlap)
+			if groupOverlapBox.PosInside(position) {
 				keys = append(keys, key)
 			}
 		}
