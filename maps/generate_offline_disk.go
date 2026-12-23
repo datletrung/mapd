@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/edsrzf/mmap-go"
+
 	"github.com/paulmach/osm"
 	"github.com/paulmach/osm/osmpbf"
 	"pfeifer.dev/mapd/cereal/offline"
@@ -410,9 +412,19 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 		}
 	}()
 
+	indexPath, scannedNodes, err := buildOfflineNodeIndex(s.InputFile, spoolDir, spool, s)
+	if err != nil {
+		return fmt.Errorf("build disk-backed OSM node index: %w", err)
+	}
+	nodeIndex, err := openOfflineNodeIndex(indexPath)
+	if err != nil {
+		return fmt.Errorf("open disk-backed OSM node index: %w", err)
+	}
+	defer nodeIndex.close()
+
 	file, err := os.Open(s.InputFile)
 	if err != nil {
-		return fmt.Errorf("open PBF %s: %w", s.InputFile, err)
+		return fmt.Errorf("reopen PBF %s for way scan: %w", s.InputFile, err)
 	}
 	workers := min(runtime.GOMAXPROCS(-1), 4)
 	if workers < 1 {
@@ -421,70 +433,73 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 	scanner := osmpbf.New(context.Background(), file, workers)
 	scanner.SkipRelations = true
 
-	slog.Info("Scanning PBF and spooling by archive group", "input", s.InputFile)
-	var scannedWays, scannedNodes uint64
+	slog.Info("Resolving way geometry from disk-backed node index", "input", s.InputFile, "indexed_nodes", nodeIndex.count())
+	var scannedWays uint64
 	for scanner.Scan() {
-		switch object := scanner.Object().(type) {
-		case *osm.Way:
-			if len(object.Nodes) < 2 {
-				continue
-			}
-			way := offlineWayWithBounds(object)
-			if scannedWays < 10 {
- 				keys := offlineGroupsForWay(way, s.Overlap)
-				slog.Info("Way group diagnostic",
-					"id", way.ID,
-					"min_lat", way.Box.MinPos.Lat(),
-					"min_lon", way.Box.MinPos.Lon(),
-					"max_lat", way.Box.MaxPos.Lat(),
-					"max_lon", way.Box.MaxPos.Lon(),
-					"groups", keys,
-				)
-			}
-			for _, key := range offlineGroupsForWay(way, s.Overlap) {
-				if err := spool.append(key, offlineSpoolRecord{Way: makeOfflineSpoolWay(way)}); err != nil {
-					_ = scanner.Close()
-					_ = file.Close()
-					return fmt.Errorf("spool way %d: %w", way.ID, err)
-				}
-			}
-			scannedWays++
-		case *osm.Node:
-			node, ok := offlineNode(object)
-			if !ok {
-				continue
-			}
-			for _, key := range offlineGroupsForNode(node, s.Overlap) {
-				if err := spool.append(key, offlineSpoolRecord{Node: &node}); err != nil {
-					_ = scanner.Close()
-					_ = file.Close()
-					return fmt.Errorf("spool node %d: %w", node.ID, err)
-				}
-			}
-			scannedNodes++
+		object, ok := scanner.Object().(*osm.Way)
+		if !ok || len(object.Nodes) < 2 {
+			continue
 		}
-		if (scannedWays+scannedNodes)%1_000_000 == 0 && scannedWays+scannedNodes != 0 {
-			slog.Info("PBF scan progress", "ways", scannedWays, "tagged_nodes", scannedNodes)
+
+		for i := range object.Nodes {
+			coordinate, found := nodeIndex.lookup(int64(object.Nodes[i].ID))
+			if !found {
+				_ = scanner.Close()
+				_ = file.Close()
+				return fmt.Errorf("way %d references missing OSM node %d; refusing to write incomplete road geometry", object.ID, object.Nodes[i].ID)
+			}
+			object.Nodes[i].Lat = coordinate.Lat
+			object.Nodes[i].Lon = coordinate.Lon
+		}
+
+		way := offlineWayWithBounds(object)
+		if !validOfflineWayGeometry(way) {
+			_ = scanner.Close()
+			_ = file.Close()
+			return fmt.Errorf("way %d has invalid resolved geometry", way.ID)
+		}
+		keys := offlineGroupsForWay(way, s.Overlap)
+		if scannedWays < 10 {
+			slog.Info("Resolved way diagnostic",
+				"id", way.ID,
+				"nodes", len(way.Nodes),
+				"min_lat", way.Box.MinPos.Lat(),
+				"min_lon", way.Box.MinPos.Lon(),
+				"max_lat", way.Box.MaxPos.Lat(),
+				"max_lon", way.Box.MaxPos.Lon(),
+				"groups", keys,
+			)
+		}
+		for _, key := range keys {
+			if err := spool.append(key, offlineSpoolRecord{Way: makeOfflineSpoolWay(way)}); err != nil {
+				_ = scanner.Close()
+				_ = file.Close()
+				return fmt.Errorf("spool way %d: %w", way.ID, err)
+			}
+		}
+		scannedWays++
+		if scannedWays%1_000_000 == 0 {
+			slog.Info("Way scan progress", "ways", scannedWays)
 		}
 	}
 	scanErr := scanner.Err()
 	closeScanErr := scanner.Close()
 	closeFileErr := file.Close()
 	if scanErr != nil {
-		return fmt.Errorf("scan PBF: %w", scanErr)
+		return fmt.Errorf("scan ways from PBF: %w", scanErr)
 	}
 	if closeScanErr != nil {
-		return fmt.Errorf("close PBF scanner: %w", closeScanErr)
+		return fmt.Errorf("close PBF way scanner: %w", closeScanErr)
 	}
 	if closeFileErr != nil {
-		return fmt.Errorf("close PBF file: %w", closeFileErr)
+		return fmt.Errorf("close PBF way file: %w", closeFileErr)
 	}
 	if err := spool.close(); err != nil {
 		return fmt.Errorf("flush temporary spool: %w", err)
 	}
 	spoolClosed = true
 
-	slog.Info("PBF scan complete", "ways", scannedWays, "tagged_nodes", scannedNodes)
+	slog.Info("PBF scan complete", "ways", scannedWays, "tagged_nodes", scannedNodes, "geometry_nodes_indexed", nodeIndex.count())
 	overlapBox := s.Box.Overlap(s.Overlap)
 	groupKeys := offlineGroupKeysForBox(overlapBox)
 	slog.Info("Writing offline archive groups", "groups", len(groupKeys))
