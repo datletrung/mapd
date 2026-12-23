@@ -9,7 +9,7 @@ import (
 func TestResolveOfflineWaySegmentsSplitsAtMissingNodes(t *testing.T) {
 	way := &osm.Way{
 		ID: osm.WayID(3870143),
-		Nodes: []osm.Node{
+		Nodes: []osm.WayNode{
 			{ID: osm.NodeID(1)},
 			{ID: osm.NodeID(2)},
 			{ID: osm.NodeID(3)},
