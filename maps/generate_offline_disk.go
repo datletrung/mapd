@@ -164,10 +164,10 @@ func offlineGroupRange(minimum, maximum, origin float64, maxIndex int) (int, int
 }
 
 func offlineGroupsForWay(way TmpWay, overlap float64) []offlineGroupKey {
-	minLat := way.Box.MinPos.Lat() - math.Abs(overlap)
-	maxLat := way.Box.MaxPos.Lat() + math.Abs(overlap)
-	minLon := way.Box.MinPos.Lon() - math.Abs(overlap)
-	maxLon := way.Box.MaxPos.Lon() + math.Abs(overlap)
+	minLat := way.Box.MinPos.Lat() - math.Abs(overlap) - ms.AreaBoxDegrees
+	maxLat := way.Box.MaxPos.Lat() + math.Abs(overlap) + ms.AreaBoxDegrees
+	minLon := way.Box.MinPos.Lon() - math.Abs(overlap) - ms.AreaBoxDegrees
+	maxLon := way.Box.MaxPos.Lon() + math.Abs(overlap) + ms.AreaBoxDegrees
 	firstLat, lastLat := offlineGroupRange(minLat, maxLat, -90, 44)
 	firstLon, lastLon := offlineGroupRange(minLon, maxLon, -180, 89)
 
@@ -191,8 +191,8 @@ func offlineGroupsForNode(node TmpNodeFeature, overlap float64) []offlineGroupKe
 		node.Longitude < -180 || node.Longitude > 180 {
 		return nil
 	}
-	firstLat, lastLat := offlineGroupRange(node.Latitude-math.Abs(overlap), node.Latitude+math.Abs(overlap), -90, 44)
-	firstLon, lastLon := offlineGroupRange(node.Longitude-math.Abs(overlap), node.Longitude+math.Abs(overlap), -180, 89)
+	firstLat, lastLat := offlineGroupRange(node.Latitude-math.Abs(overlap)-ms.AreaBoxDegrees, node.Latitude+math.Abs(overlap)+ms.AreaBoxDegrees, -90, 44)
+	firstLon, lastLon := offlineGroupRange(node.Longitude-math.Abs(overlap)-ms.AreaBoxDegrees, node.Longitude+math.Abs(overlap)+ms.AreaBoxDegrees, -180, 89)
 
 	keys := make([]offlineGroupKey, 0, 2)
 	for lat := firstLat; lat <= lastLat; lat++ {
