@@ -15,8 +15,6 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/edsrzf/mmap-go"
-
 	"github.com/paulmach/osm"
 	"github.com/paulmach/osm/osmpbf"
 	"pfeifer.dev/mapd/cereal/offline"
