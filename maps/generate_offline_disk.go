@@ -175,7 +175,8 @@ func offlineGroupsForWay(way TmpWay, overlap float64) []offlineGroupKey {
 	for lat := firstLat; lat <= lastLat; lat++ {
 		for lon := firstLon; lon <= lastLon; lon++ {
 			key := offlineGroupKey{lat: lat * int(offlineGroupDegrees), lon: lon * int(offlineGroupDegrees)}
-			if way.Box.Overlapping(offlineGroupBox(key).Overlap(overlap)) {
+			groupBox := offlineGroupBox(key)
+			if way.Box.Overlapping(groupBox.Overlap(overlap)) {
 				keys = append(keys, key)
 			}
 		}
@@ -197,7 +198,8 @@ func offlineGroupsForNode(node TmpNodeFeature, overlap float64) []offlineGroupKe
 	for lat := firstLat; lat <= lastLat; lat++ {
 		for lon := firstLon; lon <= lastLon; lon++ {
 			key := offlineGroupKey{lat: lat * int(offlineGroupDegrees), lon: lon * int(offlineGroupDegrees)}
-			if offlineGroupBox(key).Overlap(overlap).PosInside(position) {
+			groupBox := offlineGroupBox(key)
+			if groupBox.Overlap(overlap).PosInside(position) {
 				keys = append(keys, key)
 			}
 		}
