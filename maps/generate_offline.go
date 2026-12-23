@@ -171,52 +171,10 @@ func panicOnError(err error, message string) {
 // GenerateOffline scans the PBF extract and writes packed Cap’n Proto tiles.
 func GenerateOffline(s OfflineSettings) {
 	slog.Info("Generating Offline Map")
-	EnsureOfflineMapsDirectories(s)
-	file, err := os.Open(s.InputFile)
-	panicOnError(err, "could not open map pbf file")
-	defer func() {
-		if err := file.Close(); err != nil {
-			slog.Warn("Failed to close map pbf file", "error", err)
-		}
-	}()
-
-	// The third parameter is the number of parallel decoders to use.
-	scanner := osmpbf.New(context.Background(), file, runtime.GOMAXPROCS(-1))
-	scanner.SkipRelations = true
-	defer func() {
-		if err := scanner.Close(); err != nil {
-			slog.Warn("Failed to close map pbf scanner", "error", err)
-		}
-	}()
-
-	scannedWays := []TmpWay{}
-	scannedNodes := []TmpNodeFeature{}
-	areas := generateAreas()
-	slog.Info("Scanning Ways and tagged Nodes")
-	for scanner.Scan() {
-		switch object := scanner.Object().(type) {
-		case *osm.Way:
-			if len(object.Nodes) > 1 {
-				scannedWays = append(scannedWays, offlineWay(object))
-			}
-		case *osm.Node:
-			if node, ok := offlineNode(object); ok {
-				scannedNodes = append(scannedNodes, node)
-			}
-		}
+	if err := GenerateOfflineDisk(s); err != nil {
+		slog.Error("disk-backed offline map generation failed", "error", err)
+		panic("failed to generate offline maps, exiting")
 	}
-	panicOnError(scanner.Err(), "could not scan map pbf file")
-
-	slog.Info("Finding Bounds")
-	areaWays := indexAreaWays(s, areas, scannedWays)
-	areaNodes := indexAreaNodes(s, areas, scannedNodes)
-	writeAreas(s, areas, areaWays, scannedWays, areaNodes, scannedNodes)
-	f, err := os.Open(s.OutputDirectory)
-	panicOnError(err, "could not open bounds directory")
-	panicOnError(f.Sync(), "could not fsync bounds directory")
-	panicOnError(f.Close(), "could not close bounds directory")
-
-	slog.Info("Done Generating Offline Map")
 }
 
 func offlineWay(way *osm.Way) TmpWay {
