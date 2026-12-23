@@ -17,16 +17,16 @@ import (
 
 	"github.com/paulmach/osm"
 	"github.com/paulmach/osm/osmpbf"
-	m "pfeifer.dev/mapd/math"
 	"pfeifer.dev/mapd/cereal/offline"
+	m "pfeifer.dev/mapd/math"
 	ms "pfeifer.dev/mapd/settings"
 )
 
 const (
-	offlineGroupDegrees = float64(ms.GroupAreaBoxDegrees)
+	offlineGroupDegrees  = float64(ms.GroupAreaBoxDegrees)
 	offlineTilesPerGroup = int(ms.GroupAreaBoxDegrees / ms.AreaBoxDegrees)
-	maxOpenSpoolFiles = 48
-	maxSpoolRecordSize = 512 << 20
+	maxOpenSpoolFiles    = 48
+	maxSpoolRecordSize   = 512 << 20
 )
 
 type offlineGroupKey struct {
@@ -38,15 +38,15 @@ type offlineGroupKey struct {
 // intentionally keeps its coordinate fields private, so the bounds are stored
 // as scalar values and reconstructed when a group is read.
 type offlineSpoolWay struct {
-	Name, Ref, Hazard string
-	MaxSpeed, MaxSpeedForward, MaxSpeedBackward, MaxSpeedAdvisory float64
-	Lanes uint8
-	MinLat, MinLon, MaxLat, MaxLon float64
-	OneWay bool
-	HighwayClass offline.HighwayClass
-	Nodes []TmpNode
-	Tags map[string]string
-	ID int64
+	Name, Ref, Hazard                                                            string
+	MaxSpeed, MaxSpeedForward, MaxSpeedBackward, MaxSpeedAdvisory                float64
+	Lanes                                                                        uint8
+	MinLat, MinLon, MaxLat, MaxLon                                               float64
+	OneWay                                                                       bool
+	HighwayClass                                                                 offline.HighwayClass
+	Nodes                                                                        []TmpNode
+	Tags                                                                         map[string]string
+	ID                                                                           int64
 	MaxSpeedConditional, MaxSpeedForwardConditional, MaxSpeedBackwardConditional string
 }
 
@@ -55,18 +55,39 @@ type offlineSpoolRecord struct {
 	Node *TmpNodeFeature
 }
 
+func offlineWayWithBounds(way *osm.Way) TmpWay {
+    tmpWay := offlineWay(way)
+
+    minLat, minLon := math.MaxFloat64, math.MaxFloat64
+    maxLat, maxLon := -math.MaxFloat64, -math.MaxFloat64
+
+    for _, node := range way.Nodes {
+        minLat = math.Min(minLat, node.Lat)
+        minLon = math.Min(minLon, node.Lon)
+        maxLat = math.Max(maxLat, node.Lat)
+        maxLon = math.Max(maxLon, node.Lon)
+    }
+
+    tmpWay.Box = m.Box{
+        MinPos: m.NewPosition(minLat, minLon),
+        MaxPos: m.NewPosition(maxLat, maxLon),
+    }
+
+    return tmpWay
+}
+
 func makeOfflineSpoolWay(way TmpWay) *offlineSpoolWay {
 	return &offlineSpoolWay{
 		Name: way.Name, Ref: way.Ref, Hazard: way.Hazard,
 		MaxSpeed: way.MaxSpeed, MaxSpeedForward: way.MaxSpeedForward,
 		MaxSpeedBackward: way.MaxSpeedBackward, MaxSpeedAdvisory: way.MaxSpeedAdvisory,
-		Lanes: way.Lanes,
+		Lanes:  way.Lanes,
 		MinLat: way.Box.MinPos.Lat(), MinLon: way.Box.MinPos.Lon(),
 		MaxLat: way.Box.MaxPos.Lat(), MaxLon: way.Box.MaxPos.Lon(),
 		OneWay: way.OneWay, HighwayClass: way.HighwayClass,
 		Nodes: way.Nodes, Tags: way.Tags, ID: way.ID,
-		MaxSpeedConditional: way.MaxSpeedConditional,
-		MaxSpeedForwardConditional: way.MaxSpeedForwardConditional,
+		MaxSpeedConditional:         way.MaxSpeedConditional,
+		MaxSpeedForwardConditional:  way.MaxSpeedForwardConditional,
 		MaxSpeedBackwardConditional: way.MaxSpeedBackwardConditional,
 	}
 }
@@ -83,8 +104,8 @@ func (way *offlineSpoolWay) toTmpWay() TmpWay {
 		},
 		OneWay: way.OneWay, HighwayClass: way.HighwayClass,
 		Nodes: way.Nodes, Tags: way.Tags, ID: way.ID,
-		MaxSpeedConditional: way.MaxSpeedConditional,
-		MaxSpeedForwardConditional: way.MaxSpeedForwardConditional,
+		MaxSpeedConditional:         way.MaxSpeedConditional,
+		MaxSpeedForwardConditional:  way.MaxSpeedForwardConditional,
 		MaxSpeedBackwardConditional: way.MaxSpeedBackwardConditional,
 	}
 }
@@ -100,10 +121,10 @@ type offlineSpoolHandle struct {
 // independently so files can be evicted and reopened without maintaining gob
 // encoder state across file handles.
 type offlineRegionSpool struct {
-	dir    string
-	max    int
-	open   map[offlineGroupKey]*offlineSpoolHandle
-	lru    list.List
+	dir  string
+	max  int
+	open map[offlineGroupKey]*offlineSpoolHandle
+	lru  list.List
 }
 
 func newOfflineRegionSpool(dir string, maxOpen int) *offlineRegionSpool {
@@ -408,7 +429,18 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 			if len(object.Nodes) < 2 {
 				continue
 			}
-			way := offlineWay(object)
+			way := offlineWayWithBounds(object)
+			if scannedWays < 10 {
+ 				keys := offlineGroupsForWay(way, s.Overlap)
+				slog.Info("Way group diagnostic",
+					"id", way.ID,
+					"min_lat", way.Box.MinPos.Lat(),
+					"min_lon", way.Box.MinPos.Lon(),
+					"max_lat", way.Box.MaxPos.Lat(),
+					"max_lon", way.Box.MaxPos.Lon(),
+					"groups", keys,
+				)
+			}
 			for _, key := range offlineGroupsForWay(way, s.Overlap) {
 				if err := spool.append(key, offlineSpoolRecord{Way: makeOfflineSpoolWay(way)}); err != nil {
 					_ = scanner.Close()
@@ -465,6 +497,11 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 			if err != nil {
 				return fmt.Errorf("load archive group %d/%d: %w", key.lat, key.lon, err)
 			}
+			slog.Info("Loaded spool group",
+ 				"group", fmt.Sprintf("%d/%d", key.lat, key.lon),
+				"ways", len(ways),
+				"nodes", len(nodes),
+			)
 		} else if !os.IsNotExist(err) {
 			return fmt.Errorf("stat archive group %d/%d: %w", key.lat, key.lon, err)
 		}
@@ -490,4 +527,3 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 	slog.Info("Done generating disk-backed offline map")
 	return nil
 }
-

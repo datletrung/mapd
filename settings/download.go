@@ -413,7 +413,7 @@ func adjustedBounds(bounds Bounds) (int, int, int, int) {
 }
 
 func downloadTile(filename string) bool {
-	url := fmt.Sprintf("https://map-data.pfeifer.dev/%s", filename)
+	url := fmt.Sprintf("http://192.168.4.42:4000/%s", filename)
 	outputName := filepath.Join(params.GetBaseOpPath(), "tmp", filename)
 	err := os.MkdirAll(filepath.Dir(outputName), 0o775)
 	if err != nil {

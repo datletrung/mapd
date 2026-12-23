@@ -3,7 +3,7 @@ WORKDIR /usr/local/app
 
 # Install the application dependencies
 COPY scripts/install-ubuntu-deps.sh ./
-RUN ./install-ubuntu-deps.sh
+RUN bash ./install-ubuntu-deps.sh
 
 COPY go.mod ./
 COPY go.sum ./
