@@ -379,6 +379,55 @@ func writeOfflineGroup(s OfflineSettings, key offlineGroupKey, ways []TmpWay, no
 	}
 }
 
+// resolveOfflineWaySegments resolves the nodes in an OSM way and splits geometry at
+// missing references. It never joins coordinates across a gap. Segments retain the
+// source way ID and tags; their geometry-aligned node IDs are serialized separately.
+func resolveOfflineWaySegments(way *osm.Way, lookup func(int64) (offlineNodeCoordinate, bool)) ([]TmpWay, int, int, error) {
+	segments := make([]TmpWay, 0, 1)
+	segmentNodes := make([]osm.Node, 0, len(way.Nodes))
+	missingNodes := 0
+	discardedFragments := 0
+
+	flush := func() error {
+		if len(segmentNodes) < 2 {
+			if len(segmentNodes) > 0 {
+				discardedFragments++
+			}
+			segmentNodes = segmentNodes[:0]
+			return nil
+		}
+
+		segmentWay := *way
+		segmentWay.Nodes = append([]osm.Node(nil), segmentNodes...)
+		resolved := offlineWayWithBounds(&segmentWay)
+		if !validOfflineWayGeometry(resolved) {
+			return fmt.Errorf("way %d produced invalid geometry segment", way.ID)
+		}
+		segments = append(segments, resolved)
+		segmentNodes = segmentNodes[:0]
+		return nil
+	}
+
+	for _, node := range way.Nodes {
+		coordinate, found := lookup(int64(node.ID))
+		if !found {
+			missingNodes++
+			if err := flush(); err != nil {
+				return nil, missingNodes, discardedFragments, err
+			}
+			continue
+		}
+		node.Lat = coordinate.Lat
+		node.Lon = coordinate.Lon
+		segmentNodes = append(segmentNodes, node)
+	}
+	if err := flush(); err != nil {
+		return nil, missingNodes, discardedFragments, err
+	}
+
+	return segments, missingNodes, discardedFragments, nil
+}
+
 // GenerateOfflineDisk performs one PBF scan, spools features to disk by 2-degree
 // archive group, then loads and serializes one group at a time. Peak RAM is
 // therefore bounded by the largest 2-degree region rather than all of Canada.
@@ -433,51 +482,62 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 
 	slog.Info("Resolving way geometry from disk-backed node index", "input", s.InputFile, "indexed_nodes", nodeIndex.count())
 	var scannedWays uint64
+	var emittedSegments uint64
+	var affectedWays uint64
+	var missingNodeReferences uint64
+	var discardedFragments uint64
 	for scanner.Scan() {
 		object, ok := scanner.Object().(*osm.Way)
 		if !ok || len(object.Nodes) < 2 {
 			continue
 		}
+		scannedWays++
 
-		for i := range object.Nodes {
-			coordinate, found := nodeIndex.lookup(int64(object.Nodes[i].ID))
-			if !found {
-				_ = scanner.Close()
-				_ = file.Close()
-				return fmt.Errorf("way %d references missing OSM node %d; refusing to write incomplete road geometry", object.ID, object.Nodes[i].ID)
-			}
-			object.Nodes[i].Lat = coordinate.Lat
-			object.Nodes[i].Lon = coordinate.Lon
-		}
-
-		way := offlineWayWithBounds(object)
-		if !validOfflineWayGeometry(way) {
+		segments, missingNodes, discarded, err := resolveOfflineWaySegments(object, nodeIndex.lookup)
+		if err != nil {
 			_ = scanner.Close()
 			_ = file.Close()
-			return fmt.Errorf("way %d has invalid resolved geometry", way.ID)
+			return fmt.Errorf("resolve way %d geometry: %w", object.ID, err)
 		}
-		keys := offlineGroupsForWay(way, s.Overlap)
-		if scannedWays < 10 {
-			slog.Info("Resolved way diagnostic",
-				"id", way.ID,
-				"nodes", len(way.Nodes),
-				"min_lat", way.Box.MinPos.Lat(),
-				"min_lon", way.Box.MinPos.Lon(),
-				"max_lat", way.Box.MaxPos.Lat(),
-				"max_lon", way.Box.MaxPos.Lon(),
-				"groups", keys,
-			)
-		}
-		for _, key := range keys {
-			if err := spool.append(key, offlineSpoolRecord{Way: makeOfflineSpoolWay(way)}); err != nil {
-				_ = scanner.Close()
-				_ = file.Close()
-				return fmt.Errorf("spool way %d: %w", way.ID, err)
+		if missingNodes > 0 {
+			affectedWays++
+			missingNodeReferences += uint64(missingNodes)
+			discardedFragments += uint64(discarded)
+			if affectedWays <= 20 {
+				slog.Warn("Way geometry split around missing OSM nodes",
+					"way_id", object.ID,
+					"missing_node_references", missingNodes,
+					"valid_segments", len(segments),
+					"discarded_fragments", discarded,
+				)
 			}
 		}
-		scannedWays++
+
+		for _, way := range segments {
+			keys := offlineGroupsForWay(way, s.Overlap)
+			if emittedSegments < 10 {
+				slog.Info("Resolved way diagnostic",
+					"id", way.ID,
+					"nodes", len(way.Nodes),
+					"min_lat", way.Box.MinPos.Lat(),
+					"min_lon", way.Box.MinPos.Lon(),
+					"max_lat", way.Box.MaxPos.Lat(),
+					"max_lon", way.Box.MaxPos.Lon(),
+					"groups", keys,
+				)
+			}
+			for _, key := range keys {
+				if err := spool.append(key, offlineSpoolRecord{Way: makeOfflineSpoolWay(way)}); err != nil {
+					_ = scanner.Close()
+					_ = file.Close()
+					return fmt.Errorf("spool way %d: %w", way.ID, err)
+				}
+			}
+			emittedSegments++
+		}
 		if scannedWays%1_000_000 == 0 {
-			slog.Info("Way scan progress", "ways", scannedWays)
+			slog.Info("Way scan progress", "ways", scannedWays, "geometry_segments", emittedSegments,
+				"ways_with_missing_nodes", affectedWays, "missing_node_references", missingNodeReferences)
 		}
 	}
 	scanErr := scanner.Err()
@@ -497,7 +557,7 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 	}
 	spoolClosed = true
 
-	slog.Info("PBF scan complete", "ways", scannedWays, "osm_nodes_indexed", scannedNodes, "geometry_nodes_indexed", nodeIndex.count())
+	slog.Info("PBF scan complete", "ways", scannedWays, "geometry_segments", emittedSegments, "ways_with_missing_nodes", affectedWays, "missing_node_references", missingNodeReferences, "discarded_single_node_fragments", discardedFragments, "osm_nodes_indexed", scannedNodes, "geometry_nodes_indexed", nodeIndex.count())
 	overlapBox := s.Box.Overlap(s.Overlap)
 	groupKeys := offlineGroupKeysForBox(overlapBox)
 	slog.Info("Writing offline archive groups", "groups", len(groupKeys))
