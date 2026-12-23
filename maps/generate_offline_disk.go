@@ -347,7 +347,8 @@ func writeOfflineGroup(s OfflineSettings, key offlineGroupKey, ways []TmpWay, no
 			}
 			for _, node := range nodes {
 				position := m.NewPosition(node.Latitude, node.Longitude)
-				if area.Box.Overlap(s.Overlap).PosInside(position) {
+				tileOverlapBox := area.Box.Overlap(s.Overlap)
+				if tileOverlapBox.PosInside(position) {
 					area.Nodes = append(area.Nodes, node)
 				}
 			}
