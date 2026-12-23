@@ -190,8 +190,8 @@ func offlineGroupsForNode(node TmpNodeFeature, overlap float64) []offlineGroupKe
 		node.Longitude < -180 || node.Longitude > 180 {
 		return nil
 	}
-	firstLat, lastLat := offlineGroupRange(node.Latitude-math.Abs(overlap), node.Latitude+math.Abs(overlap), -90, 89)
-	firstLon, lastLon := offlineGroupRange(node.Longitude-math.Abs(overlap), node.Longitude+math.Abs(overlap), -180, 179)
+	firstLat, lastLat := offlineGroupRange(node.Latitude-math.Abs(overlap), node.Latitude+math.Abs(overlap), -90, 44)
+	firstLon, lastLon := offlineGroupRange(node.Longitude-math.Abs(overlap), node.Longitude+math.Abs(overlap), -180, 89)
 
 	keys := make([]offlineGroupKey, 0, 2)
 	for lat := firstLat; lat <= lastLat; lat++ {
