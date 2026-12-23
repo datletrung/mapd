@@ -497,7 +497,7 @@ func GenerateOfflineDisk(s OfflineSettings) error {
 	}
 	spoolClosed = true
 
-	slog.Info("PBF scan complete", "ways", scannedWays, "tagged_nodes", scannedNodes, "geometry_nodes_indexed", nodeIndex.count())
+	slog.Info("PBF scan complete", "ways", scannedWays, "osm_nodes_indexed", scannedNodes, "geometry_nodes_indexed", nodeIndex.count())
 	overlapBox := s.Box.Overlap(s.Overlap)
 	groupKeys := offlineGroupKeysForBox(overlapBox)
 	slog.Info("Writing offline archive groups", "groups", len(groupKeys))
