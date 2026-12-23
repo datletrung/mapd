@@ -3,6 +3,7 @@ module pfeifer.dev/mapd
 go 1.25.1
 
 require (
+	github.com/edsrzf/mmap-go v1.2.0
 	capnproto.org/go/capnp/v3 v3.1.0-alpha.2
 	github.com/Jeffail/gabs/v2 v2.7.0
 	github.com/charmbracelet/bubbles v0.21.0
@@ -26,7 +27,6 @@ require (
 	github.com/charmbracelet/x/term v0.2.1 // indirect
 	github.com/colega/zeropool v0.0.0-20230505084239-6fb4a4f75381 // indirect
 	github.com/datadog/czlib v0.0.0-20160811164712-4bc9a24e37f2 // indirect
-	github.com/edsrzf/mmap-go v1.2.0 // indirect
 	github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect
 	github.com/lucasb-eyer/go-colorful v1.2.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
