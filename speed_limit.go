@@ -1,9 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"os"
-	"sync"
 	"time"
 
 	"pfeifer.dev/mapd/maps"
@@ -12,21 +9,6 @@ import (
 	"pfeifer.dev/mapd/utils"
 )
 
-var speedDebugMu sync.Mutex
-
-func writeSpeedDebug(format string, args ...any) {
-	speedDebugMu.Lock()
-	defer speedDebugMu.Unlock()
-
-	f, err := os.OpenFile("/tmp/mapd-speed-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-
-	fmt.Fprintf(f, "%s ", time.Now().Format(time.RFC3339Nano))
-	fmt.Fprintf(f, format+"\n", args...)
-}
 
 type SpeedLimitState struct {
 	Limit                utils.Float32Tracker
@@ -150,16 +132,6 @@ func checkWayForSpeedLimitChange(state *State, parent *Upcoming[float32], way ma
 	nextMaxSpeed := way.Way.EffectiveMaxSpeed(way.IsForward)
 	accepted := nextMaxSpeed > 0 && nextMaxSpeed != currentMaxSpeed
 
-	writeSpeedDebug(
-		"CANDIDATE current_way=%v current_speed=%.2f next_way=%v next_name=%q forward=%t next_speed=%.2f accepted=%t",
-		state.CurrentWay.Way.ID(),
-		currentMaxSpeed,
-		way.Way.ID(),
-		way.Way.Name(),
-		way.IsForward,
-		nextMaxSpeed,
-		accepted,
-	)
 
 	if accepted {
 		return true, float32(nextMaxSpeed)
