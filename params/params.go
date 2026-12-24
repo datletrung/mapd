@@ -12,7 +12,21 @@ import (
 )
 
 // ParamsPath is the directory containing persistent openpilot parameters.
-var ParamsPath = "/data/params/d"
+var ParamsPath = defaultParamsPath()
+
+func defaultParamsPath() string {
+	for _, path := range []string{
+		"/data/params/d",
+		"/dev/shm/params/d",
+	} {
+		info, err := os.Stat(path)
+		if err == nil && info.IsDir() {
+			return path
+		}
+	}
+
+	return "/data/params/d"
+}
 
 // GetBaseOpPath selects device map storage when available, otherwise the working directory.
 func GetBaseOpPath() string {

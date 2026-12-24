@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"log/slog"
+	"os"
+	"sync"
 	"time"
 
 	"pfeifer.dev/mapd/maps"
@@ -10,6 +11,22 @@ import (
 	ms "pfeifer.dev/mapd/settings"
 	"pfeifer.dev/mapd/utils"
 )
+
+var speedDebugMu sync.Mutex
+
+func writeSpeedDebug(format string, args ...any) {
+	speedDebugMu.Lock()
+	defer speedDebugMu.Unlock()
+
+	f, err := os.OpenFile("/tmp/mapd-speed-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	fmt.Fprintf(f, "%s ", time.Now().Format(time.RFC3339Nano))
+	fmt.Fprintf(f, format+"\n", args...)
+}
 
 type SpeedLimitState struct {
 	Limit                utils.Float32Tracker
@@ -133,24 +150,16 @@ func checkWayForSpeedLimitChange(state *State, parent *Upcoming[float32], way ma
 	nextMaxSpeed := way.Way.EffectiveMaxSpeed(way.IsForward)
 	accepted := nextMaxSpeed > 0 && nextMaxSpeed != currentMaxSpeed
 
-	// Log each candidate at most once per second so replay diagnostics stay readable.
-	if state.speedLimitCandidateDebugLast == nil {
-		state.speedLimitCandidateDebugLast = make(map[string]time.Time)
-	}
-	candidateID := fmt.Sprintf("%v", way.Way.ID())
-	if lastLogged, ok := state.speedLimitCandidateDebugLast[candidateID]; !ok || time.Since(lastLogged) >= time.Second {
-		slog.Info(
-			"Upcoming speed limit candidate",
-			"current_way", state.CurrentWay.Way.ID(),
-			"current_speed", currentMaxSpeed,
-			"next_way", way.Way.ID(),
-			"next_name", way.Way.Name(),
-			"next_forward", way.IsForward,
-			"next_speed", nextMaxSpeed,
-			"accepted", accepted,
-		)
-		state.speedLimitCandidateDebugLast[candidateID] = time.Now()
-	}
+	writeSpeedDebug(
+		"CANDIDATE current_way=%v current_speed=%.2f next_way=%v next_name=%q forward=%t next_speed=%.2f accepted=%t",
+		state.CurrentWay.Way.ID(),
+		currentMaxSpeed,
+		way.Way.ID(),
+		way.Way.Name(),
+		way.IsForward,
+		nextMaxSpeed,
+		accepted,
+	)
 
 	if accepted {
 		return true, float32(nextMaxSpeed)

@@ -15,7 +15,6 @@ import (
 	"github.com/pkg/errors"
 	"pfeifer.dev/mapd/cereal/offline"
 	m "pfeifer.dev/mapd/math"
-	"pfeifer.dev/mapd/params"
 	ms "pfeifer.dev/mapd/settings"
 	"pfeifer.dev/mapd/utils"
 )
@@ -105,7 +104,7 @@ type OfflineSettings struct {
 
 // DefaultSettings supplies the initial values for offline generation.
 var DefaultSettings = OfflineSettings{
-	OutputDirectory: fmt.Sprintf("%s/offline", params.GetBaseOpPath()),
+	OutputDirectory: "/home/datle/zoompilot/data/offline",
 }
 
 // EnsureOfflineMapsDirectories prepares the output directory for generated tiles.

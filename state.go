@@ -18,25 +18,25 @@ import (
 )
 
 type State struct {
-	Publisher                 *cereal.Publisher[custom.MapdOut]
-	Data                      maps.Offline
-	Car                       CarState
-	CurrentWay                CurrentWay
-	SpeedLimit                SpeedLimitState
-	NextWays                  []maps.NextWayResult
-	Path                      Path
-	Position                  m.Position
-	Curvatures                []m.Curvature
-	TargetVelocities          []Velocity
-	triggerDistances          map[m.Position]float32
-	DistanceSinceLastPosition float32
-	VisionCurveSpeed          float32
-	MapCurveSpeed             float32
-	VisionCurveMA             m.MovingAverage
-	NextAdvisorySpeed         Upcoming[float32]
-	NextHazard                Upcoming[string]
-	zoomPilotParamValues      map[string][]byte
-	zoomPilotParamsLastWrite  time.Time
+	Publisher                    *cereal.Publisher[custom.MapdOut]
+	Data                         maps.Offline
+	Car                          CarState
+	CurrentWay                   CurrentWay
+	SpeedLimit                   SpeedLimitState
+	NextWays                     []maps.NextWayResult
+	Path                         Path
+	Position                     m.Position
+	Curvatures                   []m.Curvature
+	TargetVelocities             []Velocity
+	triggerDistances             map[m.Position]float32
+	DistanceSinceLastPosition    float32
+	VisionCurveSpeed             float32
+	MapCurveSpeed                float32
+	VisionCurveMA                m.MovingAverage
+	NextAdvisorySpeed            Upcoming[float32]
+	NextHazard                   Upcoming[string]
+	zoomPilotParamValues         map[string][]byte
+	zoomPilotParamsLastWrite     time.Time
 	speedLimitCandidateDebugLast map[string]time.Time
 }
 
@@ -72,6 +72,16 @@ func (s *State) updateCarAt(carData car.CarState, now time.Time) {
 	s.Car.updateAt(carData, now)
 	s.DistanceSinceLastPosition += float32(s.Car.UpdateTime.DiffMA.Estimate) * s.Car.VEgo
 	s.SpeedLimit.NextLimit.Update(s)
+	writeSpeedDebug(
+		"RESULT current_way=%v current_speed=%.2f next_speed=%.2f distance=%.2f raw_distance=%.2f trigger_distance=%.2f next_ways=%d",
+		s.CurrentWay.Way.ID(),
+		s.CurrentWay.EffectiveMaxSpeed(),
+		s.SpeedLimit.NextLimit.Value,
+		s.SpeedLimit.NextLimit.Distance,
+		s.SpeedLimit.NextLimit.RawDistance,
+		s.SpeedLimit.NextLimit.TriggerDistance,
+		len(s.NextWays),
+	)
 	s.NextAdvisorySpeed.Update(s)
 	s.NextHazard.Update(s)
 	s.SpeedLimit.Update(s.CurrentWay, s.Car)
