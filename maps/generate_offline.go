@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"capnproto.org/go/capnp/v3"
 	"github.com/paulmach/osm"
@@ -411,8 +412,16 @@ func FindWaysAroundPosition(pos m.Position) (Offline, error) {
 
 	boundsName := GenerateBoundsFileName(area, DefaultSettings)
 	slog.Info("Loading bounds file", "filename", boundsName)
+	writeOfflineDebug("TILE_READ_BEGIN path=%q", boundsName)
+	readStarted := time.Now()
 	data, err := os.ReadFile(boundsName)
+	writeOfflineDebug("TILE_READ_DONE path=%q bytes=%d elapsed=%s err=%v", boundsName, len(data), time.Since(readStarted), err)
+	if err != nil {
+		return Offline{Loaded: false}, errors.Wrap(err, "could not read current offline data file")
+	}
+	writeOfflineDebug("CALL_READ_OFFLINE bytes=%d", len(data))
 	o := ReadOffline(data)
+	writeOfflineDebug("RETURN_READ_OFFLINE loaded=%t", o.Loaded)
 	if !o.Loaded {
 		o.box.Set(area.Box)
 	}
