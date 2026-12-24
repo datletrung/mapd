@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"log/slog"
 	"time"
 
 	"pfeifer.dev/mapd/maps"
@@ -127,9 +129,30 @@ func (s *SpeedLimitState) SuggestNewSpeedLimit(currentWay CurrentWay, car CarSta
 }
 
 func checkWayForSpeedLimitChange(state *State, parent *Upcoming[float32], way maps.NextWayResult) (valid bool, val float32) {
+	currentMaxSpeed := state.CurrentWay.EffectiveMaxSpeed()
 	nextMaxSpeed := way.Way.EffectiveMaxSpeed(way.IsForward)
+	accepted := nextMaxSpeed > 0 && nextMaxSpeed != currentMaxSpeed
 
-	if nextMaxSpeed != state.CurrentWay.EffectiveMaxSpeed() && nextMaxSpeed > 0 {
+	// Log each candidate at most once per second so replay diagnostics stay readable.
+	if state.speedLimitCandidateDebugLast == nil {
+		state.speedLimitCandidateDebugLast = make(map[string]time.Time)
+	}
+	candidateID := fmt.Sprintf("%v", way.Way.ID())
+	if lastLogged, ok := state.speedLimitCandidateDebugLast[candidateID]; !ok || time.Since(lastLogged) >= time.Second {
+		slog.Info(
+			"Upcoming speed limit candidate",
+			"current_way", state.CurrentWay.Way.ID(),
+			"current_speed", currentMaxSpeed,
+			"next_way", way.Way.ID(),
+			"next_name", way.Way.Name(),
+			"next_forward", way.IsForward,
+			"next_speed", nextMaxSpeed,
+			"accepted", accepted,
+		)
+		state.speedLimitCandidateDebugLast[candidateID] = time.Now()
+	}
+
+	if accepted {
 		return true, float32(nextMaxSpeed)
 	}
 
