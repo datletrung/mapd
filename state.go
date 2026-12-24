@@ -36,7 +36,7 @@ type State struct {
 	NextAdvisorySpeed         Upcoming[float32]
 	NextHazard                Upcoming[string]
 	zoomPilotParamValues      map[string][]byte
-	zoomPilotParamsLastWrite time.Time
+	zoomPilotParamsLastWrite  time.Time
 }
 
 func (s *State) Init() {
