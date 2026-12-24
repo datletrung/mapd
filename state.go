@@ -37,6 +37,7 @@ type State struct {
 	NextHazard                Upcoming[string]
 	zoomPilotParamValues      map[string][]byte
 	zoomPilotParamsLastWrite  time.Time
+	speedLimitCandidateDebugLast map[string]time.Time
 }
 
 func (s *State) Init() {
