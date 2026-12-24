@@ -253,7 +253,7 @@ func readZoomPilotGPS() (log.GpsLocationData, bool) {
 
 	data, err := params.GetParam(path)
 	if err != nil {
-		return cerealLog.GpsLocationData{}, false
+		return log.GpsLocationData{}, false
 	}
 
 	var fix zoomPilotGPS
@@ -261,19 +261,19 @@ func readZoomPilotGPS() (log.GpsLocationData, bool) {
 		fix.Latitude < -90 || fix.Latitude > 90 ||
 		fix.Longitude < -180 || fix.Longitude > 180 ||
 		(fix.Latitude == 0 && fix.Longitude == 0) {
-		return cerealLog.GpsLocationData{}, false
+		return log.GpsLocationData{}, false
 	}
 
 	_, segment, err := capnp.NewMessage(capnp.SingleSegment(nil))
 	if err != nil {
 		slog.Warn("failed to allocate ZoomPilot GPS message", "error", err)
-		return cerealLog.GpsLocationData{}, false
+		return log.GpsLocationData{}, false
 	}
 
 	location, err := log.NewGpsLocationData(segment)
 	if err != nil {
 		slog.Warn("failed to create ZoomPilot GPS payload", "error", err)
-		return cerealLog.GpsLocationData{}, false
+		return log.GpsLocationData{}, false
 	}
 	location.SetLatitude(fix.Latitude)
 	location.SetLongitude(fix.Longitude)
