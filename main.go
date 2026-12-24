@@ -131,26 +131,6 @@ func (state *State) updatePositionAt(location log.GpsLocationData, lastMapLoadAt
 		slog.Debug("could not get next way", "error", err)
 	}
 
-	// Log map matching results independently of Params and car-state updates.
-	writeSpeedDebug(
-		"MAP_MATCH current_way=%v current_name=%q current_forward=%t current_speed=%.2f next_ways=%d",
-		state.CurrentWay.Way.ID(),
-		state.CurrentWay.Way.Name(),
-		state.CurrentWay.OnWay.IsForward,
-		state.CurrentWay.EffectiveMaxSpeed(),
-		len(state.NextWays),
-	)
-	for i, nextWay := range state.NextWays {
-		writeSpeedDebug(
-			"MAP_NEXT_WAY index=%d way=%v name=%q forward=%t speed=%.2f distance=%.2f",
-			i,
-			nextWay.Way.ID(),
-			nextWay.Way.Name(),
-			nextWay.IsForward,
-			nextWay.Way.EffectiveMaxSpeed(nextWay.IsForward),
-			nextWay.Way.Distance(),
-		)
-	}
 
 	state.Path.Update(&state.CurrentWay, state.NextWays)
 	state.Curvatures, err = GetMapCurvatures(state.Path)
