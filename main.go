@@ -11,7 +11,6 @@ import (
 	"github.com/pkg/errors"
 	"pfeifer.dev/mapd/cereal"
 	"pfeifer.dev/mapd/cereal/custom"
-	cerealLog "pfeifer.dev/mapd/cereal/log"
 	"pfeifer.dev/mapd/cereal/log"
 	"pfeifer.dev/mapd/cli"
 	"pfeifer.dev/mapd/maps"
@@ -249,7 +248,7 @@ type zoomPilotGPS struct {
 
 // readZoomPilotGPS adapts ZoomPilot's shared Params GPS payload to mapd's
 // existing cereal GPS type so the normal map matching pipeline is reused.
-func readZoomPilotGPS() (cerealLog.GpsLocationData, bool) {
+func readZoomPilotGPS() (log.GpsLocationData, bool) {
 	const path = "/dev/shm/params/d/LastGPSPosition"
 
 	data, err := params.GetParam(path)
@@ -271,7 +270,7 @@ func readZoomPilotGPS() (cerealLog.GpsLocationData, bool) {
 		return cerealLog.GpsLocationData{}, false
 	}
 
-	location, err := cerealLog.NewGpsLocationData(segment)
+	location, err := log.NewGpsLocationData(segment)
 	if err != nil {
 		slog.Warn("failed to create ZoomPilot GPS payload", "error", err)
 		return cerealLog.GpsLocationData{}, false
