@@ -1,12 +1,8 @@
 package maps
 
 import (
-	"fmt"
 	"log/slog"
 	"math"
-	"os"
-	"sync"
-	"time"
 
 	"pfeifer.dev/mapd/cereal/offline"
 	m "pfeifer.dev/mapd/math"
@@ -15,29 +11,10 @@ import (
 	"capnproto.org/go/capnp/v3"
 )
 
-var offlineDebugMu sync.Mutex
-
-func writeOfflineDebug(format string, args ...any) {
-	offlineDebugMu.Lock()
-	defer offlineDebugMu.Unlock()
-
-	f, err := os.OpenFile("/tmp/mapd-speed-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-
-	fmt.Fprintf(f, "%s ", time.Now().Format(time.RFC3339Nano))
-	fmt.Fprintf(f, format+"\n", args...)
-}
 
 // ReadOffline decodes a packed tile and prepares lazy access to its ways.
 func ReadOffline(data []uint8) Offline {
-	started := time.Now()
-	writeOfflineDebug("READ_OFFLINE_BEGIN packed_bytes=%d", len(data))
-
 	msg, err := capnp.UnmarshalPacked(data)
-	writeOfflineDebug("READ_OFFLINE_UNPACK_DONE elapsed=%s err=%v", time.Since(started), err)
 	if err != nil {
 		slog.Warn("could not unmarshal offline data", "error", err)
 		return Offline{Loaded: false}
@@ -46,12 +23,10 @@ func ReadOffline(data []uint8) Offline {
 	offlineMaps, err := offline.ReadRootOffline(msg)
 	if err != nil {
 		slog.Warn("could not read offline message", "error", err)
-		writeOfflineDebug("READ_OFFLINE_ROOT_ERROR err=%v", err)
 		return Offline{Loaded: false}
 	}
 	if !offlineMaps.IsValid() {
 		slog.Warn("could not read offline message", "reason", "root is not a struct")
-		writeOfflineDebug("READ_OFFLINE_INVALID_ROOT")
 		return Offline{Loaded: false}
 	}
 
@@ -60,12 +35,10 @@ func ReadOffline(data []uint8) Offline {
 	ways, err := offlineMaps.Ways()
 	if err != nil {
 		slog.Warn("Could not read ways from offline maps", "error", err)
-		writeOfflineDebug("READ_OFFLINE_WAYS_ERROR err=%v", err)
 		return Offline{Loaded: false}
 	}
 	o := Offline{offline: offlineMaps, waysRaw: ways, Loaded: true}
 	o.Ways.Init(o._wayAt, ways.Len())
-	writeOfflineDebug("READ_OFFLINE_DONE elapsed=%s ways=%d", time.Since(started), ways.Len())
 	return o
 }
 
