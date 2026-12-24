@@ -7,9 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"capnproto.org/go/capnp/v3"
 	"github.com/pkg/errors"
 	"pfeifer.dev/mapd/cereal"
 	"pfeifer.dev/mapd/cereal/custom"
+	cerealLog "pfeifer.dev/mapd/cereal/log"
 	"pfeifer.dev/mapd/cereal/log"
 	"pfeifer.dev/mapd/cli"
 	"pfeifer.dev/mapd/maps"
@@ -88,8 +90,12 @@ func main() {
 			ms.Settings.SetPersonality(selfdriveData.Personality())
 		}
 
-		location, gpsSuccess := gps.Read()
-		if gpsSuccess {
+		// ZoomPilot's Python map layer writes its fused GPS fix as JSON to
+		// /dev/shm/params/d/LastGPSPosition. Prefer that shared contract when
+		// present, while retaining native cereal GPS as a fallback.
+		if location, ok := readZoomPilotGPS(); ok {
+			state.updatePosition(location, &lastMapLoadAttempt)
+		} else if location, gpsSuccess := gps.Read(); gpsSuccess {
 			state.updatePosition(location, &lastMapLoadAttempt)
 		}
 
@@ -231,4 +237,50 @@ func consumeOSMDownloadRequest() {
 			slog.Warn("failed to remove accepted OSM download request", "error", err)
 		}
 	}
+}
+
+
+// zoomPilotGPS is the JSON payload written by ZoomPilot's OsmMapData.
+type zoomPilotGPS struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+	Bearing   float32 `json:"bearing"`
+}
+
+// readZoomPilotGPS adapts ZoomPilot's shared Params GPS payload to mapd's
+// existing cereal GPS type so the normal map matching pipeline is reused.
+func readZoomPilotGPS() (cerealLog.GpsLocationData, bool) {
+	const path = "/dev/shm/params/d/LastGPSPosition"
+
+	data, err := params.GetParam(path)
+	if err != nil {
+		return cerealLog.GpsLocationData{}, false
+	}
+
+	var fix zoomPilotGPS
+	if err := json.Unmarshal(data, &fix); err != nil ||
+		fix.Latitude < -90 || fix.Latitude > 90 ||
+		fix.Longitude < -180 || fix.Longitude > 180 ||
+		(fix.Latitude == 0 && fix.Longitude == 0) {
+		return cerealLog.GpsLocationData{}, false
+	}
+
+	_, segment, err := capnp.NewMessage(capnp.SingleSegment(nil))
+	if err != nil {
+		slog.Warn("failed to allocate ZoomPilot GPS message", "error", err)
+		return cerealLog.GpsLocationData{}, false
+	}
+
+	location, err := cerealLog.NewGpsLocationData(segment)
+	if err != nil {
+		slog.Warn("failed to create ZoomPilot GPS payload", "error", err)
+		return cerealLog.GpsLocationData{}, false
+	}
+	location.SetLatitude(fix.Latitude)
+	location.SetLongitude(fix.Longitude)
+	location.SetBearingDeg(fix.Bearing)
+	location.SetHorizontalAccuracy(5)
+	location.SetHasFix(true)
+
+	return location, true
 }
