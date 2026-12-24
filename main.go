@@ -238,7 +238,6 @@ func consumeOSMDownloadRequest() {
 	}
 }
 
-
 // zoomPilotGPS is the JSON payload written by ZoomPilot's OsmMapData.
 type zoomPilotGPS struct {
 	Latitude  float64 `json:"latitude"`
