@@ -1,13 +1,17 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strconv"
 	"time"
 
 	"pfeifer.dev/mapd/cereal"
 	"pfeifer.dev/mapd/cereal/car"
 	"pfeifer.dev/mapd/cereal/custom"
 	"pfeifer.dev/mapd/maps"
+	"pfeifer.dev/mapd/params"
 	m "pfeifer.dev/mapd/math"
 	ms "pfeifer.dev/mapd/settings"
 )
@@ -138,6 +142,49 @@ func (s *State) fillOutput(output custom.MapdOut) error {
 
 	output.SetWaySelectionType(s.CurrentWay.SelectionType)
 	output.SetSpeedLimitAccepted(ms.Settings.SpeedLimitAccepted())
+
+	// Preserve ZoomPilot's original shared-Params contract alongside mapdOut.
+	// Its Python OsmMapData consumer reads these values from /dev/shm/params.
+	if err := s.publishZoomPilotParams(); err != nil {
+		slog.Warn("failed to publish ZoomPilot map Params", "error", err)
+	}
+
+	return nil
+}
+
+// publishZoomPilotParams mirrors the current map match into the Params keys
+// consumed by ZoomPilot's original OsmMapData implementation.
+func (s *State) publishZoomPilotParams() error {
+	const paramsDir = "/dev/shm/params/d"
+
+	write := func(name string, data []byte) error {
+		return params.PutParam(paramsDir+"/"+name, data)
+	}
+
+	currentSpeed := s.CurrentWay.EffectiveMaxSpeed()
+	if err := write("MapSpeedLimit", []byte(strconv.FormatFloat(currentSpeed, 'f', -1, 64))); err != nil {
+		return fmt.Errorf("write MapSpeedLimit: %w", err)
+	}
+
+	if err := write("RoadName", []byte(s.CurrentWay.Way.Name())); err != nil {
+		return fmt.Errorf("write RoadName: %w", err)
+	}
+
+	next := map[string]any{}
+	if s.SpeedLimit.NextLimit.Value > 0 {
+		next = map[string]any{
+			"speedlimit": s.SpeedLimit.NextLimit.Value,
+			"latitude":   s.SpeedLimit.NextLimit.Position.Lat(),
+			"longitude":  s.SpeedLimit.NextLimit.Position.Lon(),
+		}
+	}
+	nextJSON, err := json.Marshal(next)
+	if err != nil {
+		return fmt.Errorf("marshal NextMapSpeedLimit: %w", err)
+	}
+	if err := write("NextMapSpeedLimit", nextJSON); err != nil {
+		return fmt.Errorf("write NextMapSpeedLimit: %w", err)
+	}
 
 	return nil
 }
