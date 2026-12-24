@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -34,6 +35,8 @@ type State struct {
 	VisionCurveMA             m.MovingAverage
 	NextAdvisorySpeed         Upcoming[float32]
 	NextHazard                Upcoming[string]
+	zoomPilotParamValues      map[string][]byte
+	zoomPilotParamsLastWrite time.Time
 }
 
 func (s *State) Init() {
@@ -157,19 +160,7 @@ func (s *State) fillOutput(output custom.MapdOut) error {
 func (s *State) publishZoomPilotParams() error {
 	const paramsDir = "/dev/shm/params/d"
 
-	write := func(name string, data []byte) error {
-		return params.PutParam(paramsDir+"/"+name, data)
-	}
-
 	currentSpeed := s.CurrentWay.EffectiveMaxSpeed()
-	if err := write("MapSpeedLimit", []byte(strconv.FormatFloat(currentSpeed, 'f', -1, 64))); err != nil {
-		return fmt.Errorf("write MapSpeedLimit: %w", err)
-	}
-
-	if err := write("RoadName", []byte(s.CurrentWay.Way.Name())); err != nil {
-		return fmt.Errorf("write RoadName: %w", err)
-	}
-
 	next := map[string]any{}
 	if s.SpeedLimit.NextLimit.Value > 0 {
 		next = map[string]any{
@@ -182,10 +173,36 @@ func (s *State) publishZoomPilotParams() error {
 	if err != nil {
 		return fmt.Errorf("marshal NextMapSpeedLimit: %w", err)
 	}
-	if err := write("NextMapSpeedLimit", nextJSON); err != nil {
-		return fmt.Errorf("write NextMapSpeedLimit: %w", err)
+
+	values := map[string][]byte{
+		"MapSpeedLimit":     []byte(strconv.FormatFloat(currentSpeed, 'f', -1, 64)),
+		"RoadName":          []byte(s.CurrentWay.Way.Name()),
+		"NextMapSpeedLimit": nextJSON,
 	}
 
+	// These values normally change only when the matched road or next speed
+	// limit changes. Avoid fsyncing three Params files on every mapd loop, but
+	// refresh periodically in case another process clears the onroad Params.
+	unchanged := len(s.zoomPilotParamValues) == len(values)
+	if unchanged {
+		for key, value := range values {
+			if !bytes.Equal(s.zoomPilotParamValues[key], value) {
+				unchanged = false
+				break
+			}
+		}
+	}
+	if unchanged && time.Since(s.zoomPilotParamsLastWrite) < time.Second {
+		return nil
+	}
+
+	for key, value := range values {
+		if err := params.PutParam(paramsDir+"/"+key, value); err != nil {
+			return fmt.Errorf("write %s: %w", key, err)
+		}
+	}
+	s.zoomPilotParamValues = values
+	s.zoomPilotParamsLastWrite = time.Now()
 	return nil
 }
 
