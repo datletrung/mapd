@@ -183,7 +183,7 @@ def decode_tile(schema, source):
 def build_tile(schema, source, database):
   stamp = source_stamp(source)
   roads, features = decode_tile(schema, source)
-  south, west, north, east = (float(value) for value in source.name.split("_"))
+  south, west, _, _ = (float(value) for value in source.name.split("_"))
 
   cells = defaultdict(lambda: ([], []))
   active = set()
@@ -247,7 +247,6 @@ def build_tile(schema, source, database):
   finally:
     connection.close()
   os.replace(temporary, database)
-  return len(roads), len(features), len(cells)
 
 
 def main():
@@ -302,7 +301,7 @@ def main():
       if not args.force and index_is_current(database, stamp):
         skipped += 1
       else:
-        roads, features, cells = build_tile(schema, source, database)
+        build_tile(schema, source, database)
         built += 1
       if position == 1 or position % 10 == 0 or position == total:
         print(
