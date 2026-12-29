@@ -249,6 +249,30 @@ def build_tile(schema, source, database):
   os.replace(temporary, database)
 
 
+def _init_worker(schema_path):
+  """Load pycapnp schema once in each worker process."""
+  global _WORKER_SCHEMA
+  _WORKER_SCHEMA = capnp.load(schema_path)
+
+
+def _build_one_tile(source_text, map_root_text, index_root_text, force):
+  """Build or skip one tile. Called in a worker process."""
+  source = Path(source_text)
+  map_root = Path(map_root_text)
+  index_root = Path(index_root_text)
+  database = (
+    index_root
+    / source.relative_to(map_root).with_name(source.name + ".db")
+  )
+
+  stamp = source_stamp(source)
+  if not force and index_is_current(database, stamp):
+    return "current"
+
+  build_tile(_WORKER_SCHEMA, source, database)
+  return "built"
+
+
 def main():
   parser = argparse.ArgumentParser(
     description="Build the ZoomPilot SQLite stop index from mapd extended offline tiles.",
@@ -265,7 +289,14 @@ def main():
     "--force", action="store_true",
     help="Rebuild every database even when its source tile fingerprint is unchanged.",
   )
+  parser.add_argument(
+    "--workers", type=int, default=2,
+    help="Number of tile-building processes (default: 2; use 1 for sequential processing).",
+  )
   args = parser.parse_args()
+
+  if args.workers < 1:
+    parser.error("--workers must be at least 1")
 
   map_root = args.map_root.expanduser().resolve()
   index_root = (
@@ -280,37 +311,56 @@ def main():
     if len(path.name.split("_")) == 4
   ]
   total = len(sources)
-  built = skipped = failed = 0
+  workers = min(args.workers, total) if total else 0
+  built = skipped = failed = completed = 0
   started = time.monotonic()
   print(f"stop-index: input={map_root}", flush=True)
   print(f"stop-index: output={index_root}", flush=True)
-  print(f"stop-index: tiles={total}", flush=True)
+  print(f"stop-index: tiles={total}; workers={workers}", flush=True)
 
-  # Use the Python-compatible copy of the mapd Cap'n Proto schema. The Go
-  # source schema imports /go.capnp, which is not part of the pycapnp runtime.
-  schema_path = Path(__file__).resolve().with_name("offline_map.capnp")
-  schema = capnp.load(str(schema_path))
+  if total:
+    # Use the Python-compatible copy of the mapd Cap'n Proto schema. The Go
+    # source schema imports /go.capnp, which is not part of the pycapnp runtime.
+    # Each process loads it once in its initializer; schema objects are not pickled.
+    schema_path = str(Path(__file__).resolve().with_name("offline_map.capnp"))
 
-  for position, source in enumerate(sources, 1):
-    database = (
-      index_root
-      / source.relative_to(map_root).with_name(source.name + ".db")
-    )
-    try:
-      stamp = source_stamp(source)
-      if not args.force and index_is_current(database, stamp):
-        skipped += 1
-      else:
-        build_tile(schema, source, database)
-        built += 1
-      if position == 1 or position % 10 == 0 or position == total:
-        print(
-          f"stop-index: {position}/{total}; built={built}; current={skipped}; failed={failed}",
-          flush=True,
-        )
-    except Exception as exc:
-      failed += 1
-      print(f"stop-index: FAILED {source}: {exc}", file=sys.stderr, flush=True)
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    with ProcessPoolExecutor(
+      max_workers=workers,
+      initializer=_init_worker,
+      initargs=(schema_path,),
+    ) as executor:
+      futures = {
+        executor.submit(
+          _build_one_tile,
+          str(source),
+          str(map_root),
+          str(index_root),
+          args.force,
+        ): source
+        for source in sources
+      }
+
+      for future in as_completed(futures):
+        source = futures[future]
+        try:
+          result = future.result()
+          if result == "built":
+            built += 1
+          else:
+            skipped += 1
+        except Exception as exc:
+          failed += 1
+          print(f"stop-index: FAILED {source}: {exc}", file=sys.stderr, flush=True)
+        finally:
+          completed += 1
+
+        if completed == 1 or completed % 10 == 0 or completed == total:
+          print(
+            f"stop-index: {completed}/{total}; built={built}; current={skipped}; failed={failed}",
+            flush=True,
+          )
 
   elapsed = time.monotonic() - started
   print(
