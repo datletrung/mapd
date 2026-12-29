@@ -183,7 +183,7 @@ def decode_tile(schema, source):
 def build_tile(schema, source, database):
   stamp = source_stamp(source)
   roads, features = decode_tile(schema, source)
-  south, west, _, _ = (float(value) for value in source.name.split("_"))
+  south, west, north, east = (float(value) for value in source.name.split("_"))
 
   cells = defaultdict(lambda: ([], []))
   active = set()
