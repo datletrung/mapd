@@ -287,7 +287,9 @@ def main():
   print(f"stop-index: output={index_root}", flush=True)
   print(f"stop-index: tiles={total}", flush=True)
 
-  schema_path = Path(__file__).resolve().parents[1] / "cereal/offline/offline.capnp"
+  # Use the Python-compatible copy of the mapd Cap'n Proto schema. The Go
+  # source schema imports /go.capnp, which is not part of the pycapnp runtime.
+  schema_path = Path(__file__).resolve().with_name("offline_map.capnp")
   schema = capnp.load(str(schema_path))
 
   for position, source in enumerate(sources, 1):
